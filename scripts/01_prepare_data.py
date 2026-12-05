@@ -1,91 +1,121 @@
 # scripts/01_prepare_data.py
-# Крок 1: читаємо JSONL-датасет arXiv, чистимо дані та зберігаємо parquet.
-# Запуск: python scripts/01_prepare_data.py
+"""Крок 1: читаємо JSONL-датасет arXiv, чистимо дані та зберігаємо parquet.
+
+Запуск:
+    python scripts/01_prepare_data.py
+"""
+from __future__ import annotations
+
+import argparse
 import json
-import os
+import sys
+from pathlib import Path
+
 import pandas as pd
 from tqdm import tqdm
 
-INPUT_FILE  = "arxiv-metadata-oai-snapshot.json"
-OUTPUT_FILE = "data/arxiv_subset.parquet"
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_INPUT = ROOT / "arxiv-metadata-oai-snapshot.json"
+DEFAULT_OUTPUT = ROOT / "data" / "arxiv_subset.parquet"
 MAX_RECORDS = 10_000
 
-os.makedirs("data", exist_ok=True)
+
+def clean_text(value: str) -> str:
+    """Прибираємо переноси рядків і зайві пробіли."""
+    return " ".join(value.replace("\n", " ").split())
+
 
 def extract_year(paper: dict) -> int:
-    """
-    Беремо рік із першої версії статті — це дата публікації на arXiv.
-    update_date — дата останнього оновлення, вона може бути на роки пізніше.
-    Формат created: "Mon, 2 Apr 2007 19:18:42 GMT"
-    """
+    """Рік публікації беремо з першої версії статті на arXiv."""
     try:
         versions = paper.get("versions", [])
         if versions:
             created = versions[0]["created"]  # "Mon, 2 Apr 2007 19:18:42 GMT"
-            # Рік стоїть на 4-й позиції після split по пробілу
             return int(created.split()[3])
-    except (IndexError, ValueError, KeyError):
+    except (IndexError, ValueError, KeyError, TypeError):
         pass
     # Запасний варіант: update_date у форматі "YYYY-MM-DD"
     return int(paper.get("update_date", "2000-01-01")[:4])
 
+
 def format_authors(paper: dict) -> str:
-    """
-    authors_parsed — структурований список [["Прізвище", "Ініціали", ""]].
-    Збираємо у читабельний рядок "Прізвище І., Прізвище І."
-    Якщо authors_parsed відсутній — беремо сирий рядок authors.
-    """
+    """Збираємо авторів у читабельний рядок "Прізвище І., Прізвище І."."""
     parsed = paper.get("authors_parsed", [])
     if parsed:
         parts = []
         for entry in parsed[:10]:  # не більше 10 авторів
-            last  = entry[0].strip() if len(entry) > 0 else ""
+            last = entry[0].strip() if len(entry) > 0 else ""
             first = entry[1].strip() if len(entry) > 1 else ""
             if last:
-                parts.append(f"{last}{first}".strip())
-        return ", ".join(parts)
-    # Запасний варіант: сирий рядок авторів
-    return paper.get("authors", "").replace("\\n", " ")
+                parts.append(f"{last} {first}".strip())
+        if parts:
+            return ", ".join(parts)
+    return clean_text(paper.get("authors", ""))
 
-records = []
-with open(INPUT_FILE, "r", encoding="utf-8") as f:
-    for line in tqdm(f, desc="Читаємо датасет"):
-        if len(records) >= MAX_RECORDS:
-            break
-        line = line.strip()
-        if not line:
-            continue
-        paper = json.loads(line)
 
-        abstract = paper.get("abstract", "").strip()
-        title    = paper.get("title", "").strip()
+def prepare(input_path: Path, output_path: Path, max_records: int) -> pd.DataFrame:
+    if not input_path.exists():
+        sys.exit(
+            f"Не знайдено {input_path}.\n"
+            "Спочатку завантажте датасет:\n"
+            "  kaggle datasets download -d Cornell-University/arxiv\n"
+            "  unzip arxiv.zip"
+        )
 
-        # Пропускаємо записи без анотації або заголовка
-        if not abstract or not title:
-            continue
+    records = []
+    with input_path.open("r", encoding="utf-8") as f:
+        for line in tqdm(f, desc="Читаємо датасет"):
+            if len(records) >= max_records:
+                break
+            line = line.strip()
+            if not line:
+                continue
+            paper = json.loads(line)
 
-        # categories може містити кілька категорій через пробіл: "cs.LG cs.AI"
-        # Беремо першу як основну
-        categories_raw = paper.get("categories", "unknown")
-        primary_category = categories_raw.split()[0]
+            abstract = paper.get("abstract", "").strip()
+            title = paper.get("title", "").strip()
+            if not abstract or not title:
+                continue
 
-        records.append({
-            "id":       paper["id"],
-            "title":    title.replace("\\n", " ").strip(),
-            "abstract": abstract.replace("\\n", " ").strip(),
-            "authors":  format_authors(paper),
-            "year":     extract_year(paper),
-            "category": primary_category,
-        })
+            # categories може містити кілька категорій через пробіл: "cs.LG cs.AI"
+            categories_raw = paper.get("categories", "unknown")
+            primary_category = categories_raw.split()[0]
 
-df = pd.DataFrame(records)
-print(f"\\nЗавантажено статей:{len(df)}")
-print(f"\\nРозподіл за категоріями (топ-10):")
-print(df["category"].value_counts().head(10))
-print(f"\\nРозподіл за роками:")
-print(df["year"].value_counts().sort_index().tail(10))
-print(f"\\nПриклад запису:")
-print(df.iloc[0].to_dict())
+            records.append(
+                {
+                    "id": paper["id"],
+                    "title": clean_text(title),
+                    "abstract": clean_text(abstract),
+                    "authors": format_authors(paper),
+                    "year": extract_year(paper),
+                    "category": primary_category,
+                }
+            )
 
-df.to_parquet(OUTPUT_FILE, index=False)
-print(f"\\nЗбережено в{OUTPUT_FILE}")
+    df = pd.DataFrame(records)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    df.to_parquet(output_path, index=False)
+    return df
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Підготовка підмножини arXiv у parquet.")
+    parser.add_argument("--input", type=Path, default=DEFAULT_INPUT)
+    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--max-records", type=int, default=MAX_RECORDS)
+    args = parser.parse_args()
+
+    df = prepare(args.input, args.output, args.max_records)
+
+    print(f"\nЗавантажено статей: {len(df)}")
+    print("\nРозподіл за категоріями (топ-10):")
+    print(df["category"].value_counts().head(10))
+    print("\nРозподіл за роками:")
+    print(df["year"].value_counts().sort_index().tail(10))
+    print("\nПриклад запису:")
+    print(df.iloc[0].to_dict())
+    print(f"\nЗбережено в {args.output}")
+
+
+if __name__ == "__main__":
+    main()
