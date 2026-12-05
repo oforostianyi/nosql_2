@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import sys
 from pathlib import Path
 
@@ -53,7 +54,7 @@ def format_authors(paper: dict) -> str:
     return clean_text(paper.get("authors", ""))
 
 
-def prepare(input_path: Path, output_path: Path, max_records: int) -> pd.DataFrame:
+def prepare(input_path: Path, output_path: Path, max_records: int, seed: int = 42) -> pd.DataFrame:
     if not input_path.exists():
         sys.exit(
             f"Не знайдено {input_path}.\n"
@@ -62,11 +63,13 @@ def prepare(input_path: Path, output_path: Path, max_records: int) -> pd.DataFra
             "  unzip arxiv.zip"
         )
 
+    # Випадкова вибірка по всьому датасету (reservoir sampling), щоб підмножина
+    # охоплювала різні роки та категорії, а не лише перші записи файлу.
+    rng = random.Random(seed)
     records = []
+    seen = 0
     with input_path.open("r", encoding="utf-8") as f:
         for line in tqdm(f, desc="Читаємо датасет"):
-            if len(records) >= max_records:
-                break
             line = line.strip()
             if not line:
                 continue
@@ -81,17 +84,24 @@ def prepare(input_path: Path, output_path: Path, max_records: int) -> pd.DataFra
             categories_raw = paper.get("categories", "unknown")
             primary_category = categories_raw.split()[0]
 
-            records.append(
-                {
-                    "id": paper["id"],
-                    "title": clean_text(title),
-                    "abstract": clean_text(abstract),
-                    "authors": format_authors(paper),
-                    "year": extract_year(paper),
-                    "category": primary_category,
-                }
-            )
+            record = {
+                "id": paper["id"],
+                "title": clean_text(title),
+                "abstract": clean_text(abstract),
+                "authors": format_authors(paper),
+                "year": extract_year(paper),
+                "category": primary_category,
+            }
 
+            seen += 1
+            if len(records) < max_records:
+                records.append(record)
+            else:
+                j = rng.randint(0, seen - 1)
+                if j < max_records:
+                    records[j] = record
+
+    rng.shuffle(records)
     df = pd.DataFrame(records)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     df.to_parquet(output_path, index=False)
@@ -103,9 +113,10 @@ def main() -> None:
     parser.add_argument("--input", type=Path, default=DEFAULT_INPUT)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--max-records", type=int, default=MAX_RECORDS)
+    parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
-    df = prepare(args.input, args.output, args.max_records)
+    df = prepare(args.input, args.output, args.max_records, seed=args.seed)
 
     print(f"\nЗавантажено статей: {len(df)}")
     print("\nРозподіл за категоріями (топ-10):")

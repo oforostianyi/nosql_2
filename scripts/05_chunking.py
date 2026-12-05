@@ -146,7 +146,7 @@ def print_chunk_matches(matches, label: str) -> None:
     for m in matches:
         meta = m.metadata
         print(f"  score={m.score:.4f} | {meta.get('title')}")
-        print(f"    chunk #{meta.get('chunk_index')}: {meta.get('chunk', '')[:200]}...")
+        print(f"    chunk #{int(meta.get('chunk_index', 0))}: {meta.get('chunk', '')[:200]}...")
 
 
 def main() -> None:
