@@ -49,6 +49,14 @@ unzip arxiv.zip
 
 Файл `arxiv-metadata-oai-snapshot.json` має лежати в корені репозиторію. Дані та ембеддинги не комітяться.
 
+Якщо замість класичного `kaggle.json` у вас токен `~/.kaggle/access_token` (формат `KGAT_`), CLI версії 1.6.14 його не підтримує. Тоді завантажте напряму через API:
+
+```bash
+curl -L -H "Authorization: Bearer $(cat ~/.kaggle/access_token)" \
+  -o arxiv.zip "https://www.kaggle.com/api/v1/datasets/download/Cornell-University/arxiv"
+unzip arxiv.zip
+```
+
 ### 4. Ключ Pinecone
 
 Зареєструйтеся на pinecone.io, створіть API-ключ і запишіть його у `.env`:
