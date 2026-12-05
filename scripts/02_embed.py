@@ -21,6 +21,14 @@ MODEL_NAME = "allenai/specter2_base"
 BATCH_SIZE = 64
 
 
+def shown_path(path: Path) -> str:
+    """Шлях для виводу: відносно кореня проєкту, без особистих папок."""
+    try:
+        return str(path.resolve().relative_to(ROOT))
+    except ValueError:
+        return str(path)
+
+
 def build_texts(df: pd.DataFrame) -> list[str]:
     """SPECTER2 очікує формат title + " [SEP] " + abstract."""
     return (df["title"].astype(str) + " [SEP] " + df["abstract"].astype(str)).tolist()
@@ -56,7 +64,7 @@ def main() -> None:
     print(f"\nОброблено текстів: {len(texts)}")
     print(f"Розмірність ембеддингів: {embeddings.shape[1]}")
     print(f"Норма першого ембеддингу: {np.linalg.norm(embeddings[0]):.6f}")
-    print(f"Збережено в {args.output}")
+    print(f"Збережено в {shown_path(args.output)}")
 
 
 if __name__ == "__main__":

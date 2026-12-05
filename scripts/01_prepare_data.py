@@ -21,6 +21,14 @@ DEFAULT_OUTPUT = ROOT / "data" / "arxiv_subset.parquet"
 MAX_RECORDS = 10_000
 
 
+def shown_path(path: Path) -> str:
+    """Шлях для виводу: відносно кореня проєкту, без особистих папок."""
+    try:
+        return str(path.resolve().relative_to(ROOT))
+    except ValueError:
+        return str(path)
+
+
 def clean_text(value: str) -> str:
     """Прибираємо переноси рядків і зайві пробіли."""
     return " ".join(value.replace("\n", " ").split())
@@ -125,7 +133,7 @@ def main() -> None:
     print(df["year"].value_counts().sort_index().tail(10))
     print("\nПриклад запису:")
     print(df.iloc[0].to_dict())
-    print(f"\nЗбережено в {args.output}")
+    print(f"\nЗбережено в {shown_path(args.output)}")
 
 
 if __name__ == "__main__":
