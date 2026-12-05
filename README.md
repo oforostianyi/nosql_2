@@ -59,7 +59,11 @@ unzip arxiv.zip
 
 ### 4. Ключ Pinecone
 
-Зареєструйтеся на pinecone.io, створіть API-ключ і запишіть його у `.env`:
+Зареєструйтеся на pinecone.io, створіть API-ключ і запишіть його у `.env` (шаблон — `.env.example`):
+
+```bash
+cp .env.example .env
+```
 
 ```text
 PINECONE_API_KEY=your-api-key-here
@@ -88,99 +92,99 @@ python scripts/02_embed.py --device cpu
 
 ### 1.1. Датасет
 
-_Коротко описати, скільки статей завантажено, які категорії та роки переважають._
+Я взяв 10 000 статей із повного arXiv-датасету (понад 2,7 млн записів). Щоб вибірка не була зміщена в один рік, скрипт робить випадкову вибірку по всьому файлу (reservoir sampling, seed=42), а не бере перші 10 000 рядків. Перші записи файлу — це статті 2007 року, тож без такого підходу фільтри за роками й категоріями не мали б сенсу. У підсумку в підмножині є статті 2007–2026 років, найбільше cs.CV (507), cs.LG (474), hep-ph (470), quant-ph (411). Кожний запис має id, title, abstract, authors, year, category. Рік береться з першої версії статті (versions[0].created), а не з update_date, бо остання може бути на роки пізнішою.
 
 ### 1.2. Pinecone, Qdrant і Chroma
 
-_Порівняти модель розгортання, ліцензію і продуктивність. Пояснити, у якому сценарії обрали б кожен варіант._
+Pinecone — повністю керований SaaS: serverless-індекси, закрита ліцензія, безкоштовний Starter (до 5 індексів, 2 ГБ, лише AWS us-east-1). Self-host немає, зате не треба адмініструвати інфраструктуру, масштабування автоматичне. Qdrant — open-source (Apache 2.0) на Rust, можна підняти у Docker/Kubernetes або взяти Qdrant Cloud; добре тримає навантаження, має потужні фільтри по payload і квантування. Chroma — теж open-source (Apache 2.0), орієнтована на швидкі прототипи й RAG: embedded-режим або клієнт-сервер, простий Python API, але для великих продакшен-навантажень слабша. Я обрав Pinecone, бо для навчального завдання важливо швидко отримати робочий індекс без власного сервера. Qdrant узяв би для продакшену з контролем даних і складними фільтрами, Chroma — для локального прототипу чи RAG-експерименту.
 
 ### 1.3. Чому specter2_base
 
-_Пояснити вибір моделі та додати цитату з картки моделі на HuggingFace про задачі, для яких вона навчена._
+all-MiniLM-L6-v2 — універсальна модель для загальних речень (384 виміри, швидка), але вона не спеціалізована на наукових текстах. allenai/specter2_base навчена саме на наукових документах: у картці моделі зазначено, що SPECTER2 тренується на завданні близькості (proximity) наукових статей і використовує citation-зв'язки, а базова модель призначена для генерації ембеддингів наукових текстів. Вона дає 768 вимірів і краще враховує структуру анотацій та термінологію. Для пошуку по arXiv це важливіше за швидкість універсальної моделі. Варто чесно зазначити: specter2_base навчена порівнювати статті між собою, тому короткі побутові запити вона розуміє гірше, ніж повні анотації. Це видно в частині 5 на запиті 'BERT fine-tuning'.
 
 ### 1.4. Метрика схожості
 
-_Написати, яку метрику рекомендує картка моделі та чому це важливо при створенні індексу._
+Для SPECTER2 рекомендована косинусна схожість (cosine). Ми створили індекс Pinecone саме з metric='cosine'. Це важливо, бо метрика індексу має збігатися з тією, на яку розрахована модель: якщо взяти euclidean або dotproduct для моделі, навченої на cosine, ранжування може погіршитися, особливо коли вектори не нормалізовані. У нашому випадку ембеддинги нормалізовані, тож cosine і dotproduct дають однаковий порядок, але cosine лишається безпечним вибором за замовчуванням.
 
 ### 1.5. Cosine і dot product
 
-_Пояснити, чому для нормалізованих ембеддингів косинусна схожість еквівалентна скалярному добутку._
+Косинусна схожість — це (a·b) / (||a||·||b||). Якщо обидва вектори одиничної довжини (||a||=||b||=1), знаменник дорівнює 1, і формула спрощується до a·b, тобто скалярного добутку. Ми нормалізуємо ембеддинги (normalize_embeddings=True) і запит, тому їхні норми дорівнюють 1. Саме тому в локальному порівнянні топ-5 для cosine і dot product повністю збігаються. У скрипті cosine рахується явно через ділення на норми, а dot — без нормування, і результат той самий, що й підтверджує теорію.
 
 ## Частина 2. Завантаження даних і метадані
 
-_Вказати кількість векторів в індексі, перелік метаданих і причину обрізання abstract до 500 символів._
+Індекс arxiv-papers містить 10 000 векторів розмірності 768, метрика cosine. Для кожного вектора зберігаються метадані: arxiv_id, title, abstract (до 500 символів), authors (до 200 символів), year, category. Abstract обрізається, бо Pinecone обмежує сумарний розмір метаданих одного вектора до 40 КБ. Повний текст анотації лишається в parquet-файлі й підтягується за id після пошуку. Так ми економимо місце й трафік, не втрачаючи доступу до повного тексту.
 
 ## Частина 3. Пошукові запити
 
 ### 3.1. Порівняння фільтрів
 
-_Порівняти видачу для прикладів A і B та пояснити відмінності._
+Фільтр A (reinforcement learning, cs.LG, останні 5 років) повертає сучасні статті саме з cs.LG: Human-Inspired Framework (2023), Deep RL for Cognitive Radios (2022), Hierarchical Control in Multi-Agent Games (2026). Фільтр B (до 2015 року, будь-яка категорія) повертає старіші роботи, часто із суміжних категорій: Safe Exploration (cs.LG, 2014), Acceleration Operators (math.OC, 2008), Cooperative equilibria (nlin.AO, 2004). Різниця в тому, що A звужує і категорію, і час, даючи тематично однорідну видачу, а B лише обмежує рік, тому пропускає старі роботи з інших галузей, де RL згадується побічно. Фільтри застосовуються до метаданих під час пошуку, тож векторна близькість рахується лише серед дозволених документів.
 
 ### 3.2. Cosine і dot product
 
-_Чи збігаються топ-5 і чому?_
+Так, топ-5 для cosine і dot product збігаються повністю. Це очікувано, бо всі ембеддинги нормалізовані (довжина 1), а запит теж нормалізується. За таких умов cosine = dot product, тому порядок однаковий. У скрипті cosine рахується явно через ділення на норми векторів, а dot — без нормування; результат той самий, що й підтверджує математичне пояснення з частини 1.
 
 ### 3.3. L2-distance
 
-_Чи відрізняються результати і чому?_
+Порядок топ-5 для L2 теж збігається з cosine. Для одиничних векторів L2² = 2 − 2·cosine, тобто менша відстань відповідає більшій косинусній близькості. Тому ранжування за зростанням L2 дає той самий порядок, що за спаданням cosine. Самі числа відрізняються (відстані 0.52–0.56 проти схожості 0.84–0.86), але порядок той самий. Це видно у виводі скрипту: топ-5 L2 і топ-5 cosine ідентичні.
 
 ### 3.4. Ненормалізовані ембеддинги
 
-_Що змінилося б, якби ембеддинги не були нормалізовані?_
+Якби ембеддинги не були нормалізовані, dot product залежав би не лише від кута між векторами, а й від їхньої довжини: довші вектори отримували б перевагу, навіть якщо менш схожі за змістом. Cosine лишився б коректним, бо ділить на норми. L2 теж змінився б, бо відстань між векторами різної довжини не відображає лише кут. Тому для dot product і L2 нормування критичне, а cosine стійкий до масштабування. У нашому пайплайні нормування ввімкнене, тож усі три метрики дають узгоджений порядок.
 
 ## Частина 4. Chunking
 
 ### 4.1. Яка стратегія краща
 
-_Порівняти fixed-size і semantic chunking._
+Semantic chunking дає осмисленіші чанки, бо тримає цілі речення разом. Fixed-size ріже текст за кількістю слів і може розірвати речення посеред думки. На наших запитах обидві стратегії знаходять релевантні статті (GRB, Mars, protoplanetary disks), але semantic частіше повертає завершені фрагменти з поясненнями, тоді як fixed іноді дає уривки, що починаються з середини речення. Для наукових анотацій, де важлива логіка викладу, semantic переважніша. Кількість чанків теж різна: fixed — 122, semantic — 97 на 30 статей.
 
 ### 4.2. Розрізані речення
 
-_Навести приклади і пояснити вплив на ембеддинги._
+У fixed-size chunking є розрізані речення: наприклад, чанк може починатися з 'of Mars.' або 'velocity.' — це хвіст попереднього речення. Такий уривок втрачає контекст, і його ембеддинг гірше відображає зміст, бо модель бачить неповну думку. Semantic chunking цього уникає, бо додає речення цілими. На практиці розрізані чанки іноді все одно потрапляють у топ за збігом слів, але їхня релевантність менш стабільна. Це аргумент на користь semantic-стратегії для текстів, де важлива зв'язність.
 
 ### 4.3. Вплив overlap
 
-_Пояснити, як розмір overlap змінює кількість чанків і покриття тексту._
+Overlap збільшує кількість чанків і покриття тексту. У нас fixed-size: 100 слів, overlap 20 → 122 чанки на 30 статей; semantic: до 120 слів без overlap → 97 чанків. Більший overlap означає, що сусідні чанки ділять спільні слова, тож важлива думка на межі чанків не губиться, але зростає кількість векторів і вартість зберігання. Менший overlap економить місце, але підвищує ризик втратити контекст на стику. Для анотацій 20 слів — розумний компроміс між покриттям і обсягом.
 
 ## Частина 5. Гібридний пошук (додатково)
 
 ### 5.1. Який метод кращий
 
-_Порівняти BM25, векторний і гібридний пошук на трьох запитах._
+На точних термінах BM25 кращий: для 'BERT fine-tuning' він знаходить BinaryBERT, Z-BERT-A, Fine-Tuning Transformers, тоді як векторний пошук повертає статті про reinforcement learning і LLM-агентів, пропускаючи BERT. Для 'Yann LeCun convolutional networks' обидва методи знаходять convolutional-статті, але векторний краще ранжує за змістом. Для перефразування 'making computers understand human emotions from text' векторний пошук знаходить affective computing і emotion recognition, а BM25 теж непоганий, бо в тексті є слово emotion. Гібридний RRF бере найкраще з обох: для BERT він піднімає BM25-знахідки, для emotions — векторні. Загалом гібридний найстабільніший, бо не провалюється ні на точних термінах, ні на перефразуваннях.
 
 ### 5.2. Нові документи в гібридному топі
 
-_Пояснити, чому в гібридному топ-5 можуть з'явитися документи, яких немає в топ-5 окремих методів._
+У наших трьох запитах топ-5 гібридного пошуку складається з документів, які вже є в топ-5 хоча б одного методу. Але це не загальне правило. RRF підсумовує внески обох списків: документ, який помірно високий в обох (наприклад, 6-й у BM25 і 6-й у векторному), може набрати більше, ніж документ, що дуже високий лише в одному. Такий 'компромісний' документ міг би не потрапити в топ-5 жодного окремого методу, але опинитися в гібридному топі. Саме тому гібрид іноді видає те, чого не видно в жодному списку окремо.
 
 ### 5.3. Параметр k у RRF
 
-_Порівняти k=60 і k=1._
+k керує тим, наскільки сильно відрізняються внески перших і наступних позицій. При k=60 внесок 1/(60+rank) майже плоский: різниця між 1-ю і 5-ю позицією мала, тому RRF більше цінує присутність документа в обох списках, ніж точну позицію. При k=1 внесок 1/(1+rank) різко падає: 1-ша позиція дає 0.5, 2-га 0.333, 3-тя 0.25. Тому k=1 сильно піднімає лідерів кожного списку і менше цінує 'середину'. У наших результатах для 'Yann LeCun convolutional networks' стаття Computational optimization при k=1 отримує 0.8333 (1-ша в обох списках), а при k=60 — 0.0325. Порядок топ-5 загалом схожий, але ваги й розриви різні: k=1 робить видачу жорсткішою до лідерів, k=60 — збалансованішою. Обидва запуски наведені у виводах скриптів.
 
 ### 5.4. Порівняльна таблиця
 
 | Запит | BM25 | Векторний пошук | Гібридний RRF |
 | --- | --- | --- | --- |
-| BERT fine-tuning | Question answering system of bridge design specification based on large language model | Agentic Trading: When LLM Agents Meet Financial Markets | Question answering system of bridge design specification based on large language model |
-| Yann LeCun convolutional networks | Computational optimization of convolutional neural networks using separated filters architecture | Convolutional Neural Networks Applied to House Numbers Digit Classification | Computational optimization of convolutional neural networks using separated filters architecture |
-| making computers understand human emotions from text | DepressionEmo: A novel dataset for multilabel classification of depression emotions | Arthur: a new ECA that uses Memory to improve Communication | Deep learning for affective computing: text-based emotion recognition in decision support |
+| BERT fine-tuning | 1. Question answering system of bridge design specification based on large language model<br>2. Fine-Tuning Transformers for Identifying Self-Reporting Potential Cases and Symptoms of COVID-19 in Tweets<br>3. Z-BERT-A: a zero-shot Pipeline for Unknown Intent detection | 1. Agentic Trading: When LLM Agents Meet Financial Markets<br>2. Utilization of Deep Reinforcement Learning for saccadic-based object visual search<br>3. A study of first-passage time minimization via Q-learning in heated gridworlds | 1. Question answering system of bridge design specification based on large language model<br>2. Agentic Trading: When LLM Agents Meet Financial Markets<br>3. Fine-Tuning Transformers for Identifying Self-Reporting Potential Cases and Symptoms of COVID-19 in Tweets |
+| Yann LeCun convolutional networks | 1. Computational optimization of convolutional neural networks using separated filters architecture<br>2. Spatial Bias for Attention-free Non-local Neural Networks<br>3. Dual Convexified Convolutional Neural Networks | 1. Convolutional Neural Networks Applied to House Numbers Digit Classification<br>2. Computational optimization of convolutional neural networks using separated filters architecture<br>3. ConFuse: Convolutional Transform Learning Fusion Framework For Multi-Channel Data Analysis | 1. Computational optimization of convolutional neural networks using separated filters architecture<br>2. Convolutional Neural Networks Applied to House Numbers Digit Classification<br>3. ConFuse: Convolutional Transform Learning Fusion Framework For Multi-Channel Data Analysis |
+| making computers understand human emotions from text | 1. DepressionEmo: A novel dataset for multilabel classification of depression emotions<br>2. Deep learning for affective computing: text-based emotion recognition in decision support<br>3. Emoji-based Fine-grained Attention Network for Sentiment Analysis in the Microblog Comments | 1. Arthur: a new ECA that uses Memory to improve Communication<br>2. Deep learning for affective computing: text-based emotion recognition in decision support<br>3. UniMEEC: Towards Unified Multimodal Emotion Recognition and Emotion Cause | 1. Deep learning for affective computing: text-based emotion recognition in decision support<br>2. DepressionEmo: A novel dataset for multilabel classification of depression emotions<br>3. Continuous Emotion Recognition via Deep Convolutional Autoencoder and Support Vector Regressor |
 
 ## Частина 6. Аналіз і висновки
 
 ### 6.1. Семантичний пошук і ключові слова
 
-_Сформулювати загальне правило: для яких запитів кращий семантичний пошук, а для яких BM25._
+Семантичний пошук добре працює, коли запит перефразовано або описує ідею іншими словами: 'teaching machines to recognize objects in pictures' знаходить статті про visual recognition, хоча точні слова можуть не збігатися. Але він гірший на точних термінах, абревіатурах і іменах: 'BERT fine-tuning' векторний пошук пропускає BinaryBERT і Z-BERT-A, бо specter2_base навчена порівнювати наукові статті між собою, а не розуміти короткі запити з конкретними назвами. BM25 навпаки: точно знаходить за словом, але не розуміє перефразувань. Загальне правило: для ідей і синонімів — семантичний, для точних термінів, імен, абревіатур — BM25; найнадійніше — гібрид. Це підтверджується частиною 5: на BERT кращий BM25, на emotions — векторний, гібрид стабільний на обох.
 
 ### 6.2. Розмір чанка
 
-_Порівняти занадто маленькі (10–15 слів) і занадто великі (500+ слів) чанки. Відповісти, чи є оптимальний розмір._
+Занадто маленький чанк (10–15 слів) втрачає контекст: ембеддинг відображає уривок, а не думку, тож пошук стає шумним і схожість падає. Занадто великий (500+ слів) усереднює багато тем в один вектор, і він перестає бути специфічним для конкретної ідеї — запит може збігатися із 'середнім' змістом, але не з потрібною деталлю. Оптимальний розмір залежить від задачі й моделі: для анотацій ми взяли 100–120 слів, що близько до одного-двох абзаців і вміщується в ліміт моделі. Для довгих документів (PDF, книги) зазвичай 200–500 слів з overlap. Універсального числа немає; треба підбирати під довжину текстів і тип запитів.
 
 ### 6.3. Метрика euclidean для нормалізованих векторів
 
-_Вивести математичний зв'язок між L2 і cosine для одиничних векторів._
+Для одиничних векторів ||a−b||² = ||a||² + ||b||² − 2a·b = 1 + 1 − 2·cosine = 2 − 2·cosine. Отже L2 = sqrt(2 − 2·cosine). Це монотонно спадна функція cosine: більший cosine → менший L2. Тому ранжування за L2 (зростання) еквівалентне ранжуванню за cosine (спадання). Якби ми створили індекс з metric='euclidean', але вектори нормалізовані, порядок результатів був би той самий, що й для cosine. Числа відрізняються, але топ збігається — це підтверджується нашим локальним порівнянням. Однак якщо вектори не нормалізовані, euclidean уже не еквівалентний cosine, і видача розійдеться.
 
 ### 6.4. Обмеження Pinecone Starter
 
-_Описати обмеження безкоштовного тіру і план для 10 мільйонів статей._
+Безкоштовний Starter дає до 5 індексів, 2 ГБ сховища, 1 млн read units і 2 млн write units на місяць, лише AWS us-east-1. Ми використали 3 індекси (arxiv-papers + два chunk-індекси) і 10 000 векторів — це близько 30 МБ лише векторів плюс метадані, тож у 2 ГБ вкладаємось. Обмеження, з якими можна зіткнутися: read units при частих запитах, write units при масових завантаженнях, один регіон. Для 10 млн статей Starter не підійде: 10 млн × 768 × 4 байти ≈ 30 ГБ лише векторів, плюс метадані — це вже платний Standard/Enterprise або self-host Qdrant. Треба було б шардувати індекс, використовувати квантування (scalar/binary) для зменшення пам'яті, batch-завантаження з rate-limit і, ймовірно, окремий продакшен-кластер. Для пошуку — фільтри й namespaces, щоб не сканувати все.
 
 ## Виводи скриптів
 
@@ -316,78 +320,78 @@ No sentence-transformers model found with name allenai/specter2_base. Creating a
 No sentence-transformers model found with name allenai/specter2_base. Creating a new one with mean pooling.
 fixed: завантажено 122 чанків у arxiv-chunks-fixed
 semantic: завантажено 97 чанків у arxiv-chunks-semantic
-=== Запит: transformer attention mechanism ===
+=== Запит: gamma-ray burst afterglow emission ===
 fixed chunking
-  score=0.7738 | AffWild Net and Aff-Wild Database
-    chunk #2: has as a standard the "Aff-wild" database, implement new deep learning models and evaluate the results. First, already existing databases and deep learning models are presented. Then, inspired by them...
-  score=0.7662 | Narrow Decision Models: A System-1 Architecture for Calibrated, Typed Decisions
-    chunk #3: data shows that the invariances hold to rounding in a trained model, that a small instance routes on organization charts it has never seen well above lexical retrieval, and that, at equal compute, the...
-  score=0.7553 | Signature of the presence of a third body orbiting around XB 1916-053
-    chunk #1: mass transfer rate that is not easily justifiable. We extended the analysed data from 1978 to 2014, by spanning 37 years, to verify whether a larger sample of data can be fitted with a quadratic term ...
-  score=0.7496 | AffWild Net and Aff-Wild Database
-    chunk #1: which is useful in real life is the "in the wild" emotions recognition. "In the wild" means that the images analyzed for the recognition task, come from from real life sources(online videos, online ph...
-  score=0.7461 | AffWild Net and Aff-Wild Database
-    chunk #3: That is a Regression GAN which can execute unsupervised and supervised learning at the same time. More specifically, it keeps the main functionality of GANs, which is to produce fake images that look ...
+  score=0.8463 | Connecting Prompt and Afterglow GRB emission I. Investigating the impact of optical selection effects in the Epi - Eiso plane
+    chunk #0: Measuring GRB properties in their rest-frame is crucial to understand the physics at work in gamma-ray bursts. This can only be done for GRBs with known redshift. Since redshifts are usually measured ...
+  score=0.8233 | The 999th Swift gamma-ray burst: Some like it thermal
+    chunk #0: We present a multiwavelength study of GRB 151027A. This is the 999th GRB detected by the Swift satellite and it has a densely sampled emission in the X-ray and optical band and has been observed and d...
+  score=0.8180 | Connecting Prompt and Afterglow GRB emission I. Investigating the impact of optical selection effects in the Epi - Eiso plane
+    chunk #1: optical GRB afterglows and the role of optical selection effects in the distribution of various intrinsic properties of GRBs and on the Epi - Eiso relation discovered by Amati et al. (2002). Our analy...
+  score=0.8173 | Connecting Prompt and Afterglow GRB emission I. Investigating the impact of optical selection effects in the Epi - Eiso plane
+    chunk #3: measurable. We conclude that the distributions of prompt GRB properties in the rest frame undergo selection effects due to the need to measure the redshift from the optical afterglow emission. These b...
+  score=0.8150 | The 999th Swift gamma-ray burst: Some like it thermal
+    chunk #3: of the luminosity in the 0.3-1000 keV band. The gamma-ray emission observed in Swift-BAT and Fermi-GBM anticipates and lasts less than the soft X-ray emission as observed by Swift-XRT, arguing against...
 semantic chunking
-  score=0.7679 | AffWild Net and Aff-Wild Database
-    chunk #1: So, they introduce unpredictable situations in the images, that have to be modeled. The purpose of this project is to study the previous work that was done for the "in the wild" emotions recognition c...
-  score=0.7522 | Narrow Decision Models: A System-1 Architecture for Calibrated, Typed Decisions
-    chunk #2: We describe training with proper scoring rules through a curriculum, calibration and abstention, decisions composed by rubrics, and a protocol that accepts or rejects the mechanism before held-out dat...
-  score=0.7503 | Long-period oscillations of active region patterns: least-squares mapping on second-order curves
+  score=0.8420 | Connecting Prompt and Afterglow GRB emission I. Investigating the impact of optical selection effects in the Epi - Eiso plane
+    chunk #0: Measuring GRB properties in their rest-frame is crucial to understand the physics at work in gamma-ray bursts. This can only be done for GRBs with known redshift. Since redshifts are usually measured ...
+  score=0.8301 | The 999th Swift gamma-ray burst: Some like it thermal
+    chunk #0: We present a multiwavelength study of GRB 151027A. This is the 999th GRB detected by the Swift satellite and it has a densely sampled emission in the X-ray and optical band and has been observed and d...
+  score=0.8226 | Connecting Prompt and Afterglow GRB emission I. Investigating the impact of optical selection effects in the Epi - Eiso plane
+    chunk #2: This optical selection effect favors the detection of GRBs with bright afterglows located below the best fit Epi - Eiso relation whose redshift is easily measurable. We conclude that the distributions...
+  score=0.8200 | Connecting Prompt and Afterglow GRB emission I. Investigating the impact of optical selection effects in the Epi - Eiso plane
+    chunk #1: Our analysis is based on a sample of 85 GRBs with good optical follow-up and well measured prompt emission. 71 of them have a measure of redshift and 14 have no redshift. We discuss the connection bet...
+  score=0.8142 | The 999th Swift gamma-ray burst: Some like it thermal
+    chunk #2: A remarkable feature of the prompt emission is the presence of a bright flare 100 s after the trigger, lasting 70 seconds in the soft X-ray band, which was simultaneously detected from the optical ban...
+=== Запит: Mars rotation and orientation angles ===
+fixed chunking
+  score=0.8965 | Mars orientation and rotation angles
+    chunk #3: Our transformation model and recommendations can be used to define the future IAU solution for the rotation and orientation of Mars using right ascension, declination, and prime meridian location. In ...
+  score=0.8910 | Mars orientation and rotation angles
+    chunk #2: of Mars. In addition, we present good practices to build an accurate Martian rotation model over a long time span (30 years around J2000) or over a shorter one (e.g. lifetime of a space mission). We r...
+  score=0.8656 | Mars orientation and rotation angles
+    chunk #1: (and physically sound) transformation from one set of angles to the other. The transformation formulas are provided and discussed in this paper. In particular, we point that the quadratic and Poisson ...
+  score=0.8480 | Mars orientation and rotation angles
+    chunk #0: The rotation and orientation of Mars is commonly described using two different sets of angles, namely the Euler angles wrt the Mars orbit plane and the right ascension, declination, and prime meridian...
+  score=0.8103 | Centennial solar EUV irradiance from ionospheric currents: Varying sunspot-EUV irradiance relation and modified spot-facula ratio
+    chunk #2: rY). Therefore, the rY index replaces F10.7 as the best long-term EUV proxy, and extends the MgII index by 90 years. We verify that all the four EUV proxies (rY, MgII, F30, F10.7) have an increasing t...
+semantic chunking
+  score=0.8898 | Mars orientation and rotation angles
+    chunk #2: An accurate rotation model should make use of up-to-date models for the rigid and liquid nutations, relativistic corrections in rotation, and polar motion induced by the external torque. Our transform...
+  score=0.8712 | Mars orientation and rotation angles
+    chunk #1: In particular, we point that the quadratic and Poisson terms are key ingredients to reach a transformation precision of 0.1 mas, even 30 years away from the reference epoch of the rotation model (e.g....
+  score=0.8496 | Mars orientation and rotation angles
+    chunk #0: The rotation and orientation of Mars is commonly described using two different sets of angles, namely the Euler angles wrt the Mars orbit plane and the right ascension, declination, and prime meridian...
+  score=0.8133 | Long-period oscillations of active region patterns: least-squares mapping on second-order curves
     chunk #0: Active regions (ARs) are the main sources of variety in solar dynamic events. Automated detection and identification tools need to be developed for solar features for a deeper understanding of the sol...
-  score=0.7461 | AffWild Net and Aff-Wild Database
-    chunk #2: That is a Regression GAN which can execute unsupervised and supervised learning at the same time. More specifically, it keeps the main functionality of GANs, which is to produce fake images that look ...
-  score=0.7457 | Signature of the presence of a third body orbiting around XB 1916-053
-    chunk #1: We extended the analysed data from 1978 to 2014, by spanning 37 years, to verify whether a larger sample of data can be fitted with a quadratic term or a different scenario has to be considered. We ob...
-=== Запит: reinforcement learning policy gradient ===
+  score=0.8082 | Centennial solar EUV irradiance from ionospheric currents: Varying sunspot-EUV irradiance relation and modified spot-facula ratio
+    chunk #0: Sunspots depict large variability during the last 100 years, a period called the Modern Maximum (MM). However, other variables are needed to study the long-term evolution, e.g., of weaker fields and d...
+=== Запит: protoplanetary disk gravitational instabilities ===
 fixed chunking
-  score=0.7867 | AffWild Net and Aff-Wild Database
-    chunk #3: That is a Regression GAN which can execute unsupervised and supervised learning at the same time. More specifically, it keeps the main functionality of GANs, which is to produce fake images that look ...
-  score=0.7838 | AffWild Net and Aff-Wild Database
-    chunk #2: has as a standard the "Aff-wild" database, implement new deep learning models and evaluate the results. First, already existing databases and deep learning models are presented. Then, inspired by them...
-  score=0.7837 | A staggered pressure correction numerical scheme to compute a travelling reactive interface in a partially premixed mixture
-    chunk #3: discrete total energy balance equation, with space and time discretizations which are unusual but consistent in the Lax-Wendroff sense. Finally, we observe numerically that the penalization procedure ...
-  score=0.7794 | Enforcing Annual Emission Constraints in Short-Term Operation of Local Energy Systems
-    chunk #1: model for designing the energy system of a Zero Emission Neighborhood (ZEN) is first presented and used to produce two designs for a campus in the South of Norway in the case where the amount of PV is...
-  score=0.7740 | Narrow Decision Models: A System-1 Architecture for Calibrated, Typed Decisions
-    chunk #3: data shows that the invariances hold to rounding in a trained model, that a small instance routes on organization charts it has never seen well above lexical retrieval, and that, at equal compute, the...
+  score=0.8386 | Spectro-interferometric observations of a sample of Be stars. Setting limits to the geometry and kinematics of stable Be disks
+    chunk #3: velocity. However, the centrifugal force and mass of the star defines an upper limit size for a stable disk configuration. For a given rotation, high-mass Be stars tend to have more compact disks than...
+  score=0.8304 | Evolution of brown dwarf disks: A Spitzer survey in Upper Scorpius
+    chunk #3: see disks in an advanced evolutionary state: Dust settling and grain growth are ubiquituous in circum-sub-stellar disks at ages of 5 Myr, arguing for planet forming processes in BD disks. For almost a...
+  score=0.8154 | Spectro-interferometric observations of a sample of Be stars. Setting limits to the geometry and kinematics of stable Be disks
+    chunk #0: Be stars are rapid rotators surrounded by a gaseous disk envelope whose origin is still under debate. This envelope is responsible for observed emission lines and large infrared excess. To progress in...
+  score=0.8114 | Massive stellar triples on the edge: A numerical study of the evolution and final outcomes of destabilized massive triples
+    chunk #3: km/s. If we assume that 20% of massive stars are runaway stars, then 0.1% of runaways originate from triple destabilization. Overall, our simulations show that triple instability affects approximately...
+  score=0.8106 | Stellar Motion Induced by Gravitational Instabilities in Protoplanetary Disks
+    chunk #4: observable and could be confused with stellar wobble due to the presence of one or more super-Jupiter mass protoplanets orbiting at 10's AU. We discuss why the excursions in our simulation are so much...
 semantic chunking
-  score=0.7867 | AffWild Net and Aff-Wild Database
-    chunk #2: That is a Regression GAN which can execute unsupervised and supervised learning at the same time. More specifically, it keeps the main functionality of GANs, which is to produce fake images that look ...
-  score=0.7805 | Enforcing Annual Emission Constraints in Short-Term Operation of Local Energy Systems
-    chunk #3: We conclude that the best overall strategy is RH-MPC which maintains both the cost and the emission-compensation balance close to the reference case with perfect foresight....
-  score=0.7728 | Narrow Decision Models: A System-1 Architecture for Calibrated, Typed Decisions
-    chunk #2: We describe training with proper scoring rules through a curriculum, calibration and abstention, decisions composed by rubrics, and a protocol that accepts or rejects the mechanism before held-out dat...
-  score=0.7706 | Enforcing Annual Emission Constraints in Short-Term Operation of Local Energy Systems
-    chunk #0: This paper presents new methods for ensuring that the energy system of a neighborhood that is designed with the objective of being zero emission is actually operated in a way that allows it to reach n...
-  score=0.7687 | AffWild Net and Aff-Wild Database
-    chunk #1: So, they introduce unpredictable situations in the images, that have to be modeled. The purpose of this project is to study the previous work that was done for the "in the wild" emotions recognition c...
-=== Запит: graph neural networks ===
-fixed chunking
-  score=0.8019 | AffWild Net and Aff-Wild Database
-    chunk #2: has as a standard the "Aff-wild" database, implement new deep learning models and evaluate the results. First, already existing databases and deep learning models are presented. Then, inspired by them...
-  score=0.7867 | AffWild Net and Aff-Wild Database
-    chunk #3: That is a Regression GAN which can execute unsupervised and supervised learning at the same time. More specifically, it keeps the main functionality of GANs, which is to produce fake images that look ...
-  score=0.7817 | First Families of Regular Polygons and their Mutations
-    chunk #4: regions. The boundaries of these regions are separatrices which act as eigenstates in a matching Hamiltonian composed of C(N) twist maps....
-  score=0.7779 | Narrow Decision Models: A System-1 Architecture for Calibrated, Typed Decisions
-    chunk #3: data shows that the invariances hold to rounding in a trained model, that a small instance routes on organization charts it has never seen well above lexical retrieval, and that, at equal compute, the...
-  score=0.7777 | On the Complexity of Community-aware Network Sparsification
-    chunk #2: number of vertices in $G$. The lower bound holds even in the restricted case when all communities have size at most 4, $G$ is a clique, and every edge has unit weight. For the connectivity property, t...
-semantic chunking
-  score=0.7867 | AffWild Net and Aff-Wild Database
-    chunk #2: That is a Regression GAN which can execute unsupervised and supervised learning at the same time. More specifically, it keeps the main functionality of GANs, which is to produce fake images that look ...
-  score=0.7860 | AffWild Net and Aff-Wild Database
-    chunk #1: So, they introduce unpredictable situations in the images, that have to be modeled. The purpose of this project is to study the previous work that was done for the "in the wild" emotions recognition c...
-  score=0.7825 | First Families of Regular Polygons and their Mutations
-    chunk #3: The boundaries of these regions are separatrices which act as eigenstates in a matching Hamiltonian composed of C(N) twist maps....
-  score=0.7805 | Long-period oscillations of active region patterns: least-squares mapping on second-order curves
-    chunk #0: Active regions (ARs) are the main sources of variety in solar dynamic events. Automated detection and identification tools need to be developed for solar features for a deeper understanding of the sol...
-  score=0.7635 | On the Complexity of Community-aware Network Sparsification
-    chunk #0: Network sparsification is the task of reducing the number of edges of a given graph while preserving some crucial graph property. In community-aware network sparsification, the preserved property conc...
+  score=0.8262 | Spectro-interferometric observations of a sample of Be stars. Setting limits to the geometry and kinematics of stable Be disks
+    chunk #2: We found that, on average, the Be stars of our combined sample do not rotate at their critical velocity. However, the centrifugal force and mass of the star defines an upper limit size for a stable di...
+  score=0.8206 | Evolution of brown dwarf disks: A Spitzer survey in Upper Scorpius
+    chunk #2: The silicate feature around 10\mu m is either absent or weak in our SEDs, arguing for a lack of hot, small dust grains. Compared with younger objects in Taurus, BD disks in UpSco show less flaring. Ta...
+  score=0.8113 | Spectro-interferometric observations of a sample of Be stars. Setting limits to the geometry and kinematics of stable Be disks
+    chunk #0: Be stars are rapid rotators surrounded by a gaseous disk envelope whose origin is still under debate. This envelope is responsible for observed emission lines and large infrared excess. To progress in...
+  score=0.8096 | Massive stellar triples on the edge: A numerical study of the evolution and final outcomes of destabilized massive triples
+    chunk #0: Massive stars reside predominantly in triples or higher-order multiples. Their lives can be significantly affected by three-body interactions, making it an important area of study in the context of ma...
+  score=0.7987 | Massive stellar triples on the edge: A numerical study of the evolution and final outcomes of destabilized massive triples
+    chunk #2: The ejected bodies have typical velocities of around 6 km/s, with a tail stretching to 102 km/s. If we assume that 20% of massive stars are runaway stars, then 0.1% of runaways originate from triple d...
 ```
 
-### 06_hybrid_search.py (додатково)
+### 06_hybrid_search.py (k=60)
 
 ```text
 No sentence-transformers model found with name allenai/specter2_base. Creating a new one with mean pooling.
@@ -492,5 +496,113 @@ BM25
   score=0.0164 | Arthur: a new ECA that uses Memory to improve Communication
     category=cs.HC year=2021
   score=0.0159 | Emoji-based Fine-grained Attention Network for Sentiment Analysis in the Microblog Comments
+    category=cs.CL year=2022
+```
+
+### 06_hybrid_search.py (k=1)
+
+```text
+No sentence-transformers model found with name allenai/specter2_base. Creating a new one with mean pooling.
+=== Запит: BERT fine-tuning ===
+BM25
+  score=22.9032 | Question answering system of bridge design specification based on large language model
+    category=cs.CL year=2024
+  score=21.2943 | Fine-Tuning Transformers for Identifying Self-Reporting Potential Cases and Symptoms of COVID-19 in Tweets
+    category=cs.CL year=2021
+  score=17.8801 | Z-BERT-A: a zero-shot Pipeline for Unknown Intent detection
+    category=cs.CL year=2022
+  score=17.5923 | BinaryBERT: Pushing the Limit of BERT Quantization
+    category=cs.CL year=2020
+  score=16.6255 | Crowdsourcing with Enhanced Data Quality Assurance: An Efficient Approach to Mitigate Resource Scarcity Challenges in Training Large Language Models for Healthcare
+    category=cs.CL year=2024
+Векторний пошук
+  score=0.8713 | Agentic Trading: When LLM Agents Meet Financial Markets
+    category=cs.AI year=2026
+  score=0.8641 | Utilization of Deep Reinforcement Learning for saccadic-based object visual search
+    category=cs.CV year=2016
+  score=0.8631 | A study of first-passage time minimization via Q-learning in heated gridworlds
+    category=math.OC year=2021
+  score=0.8581 | Human-Inspired Framework to Accelerate Reinforcement Learning
+    category=cs.LG year=2023
+  score=0.8544 | A Survey of Test-Time Compute: From Intuitive Inference to Deliberate Reasoning
+    category=cs.AI year=2025
+Гібридний RRF (k=1)
+  score=0.5000 | Question answering system of bridge design specification based on large language model
+    category=cs.CL year=2024
+  score=0.5000 | Agentic Trading: When LLM Agents Meet Financial Markets
+    category=cs.AI year=2026
+  score=0.3333 | Fine-Tuning Transformers for Identifying Self-Reporting Potential Cases and Symptoms of COVID-19 in Tweets
+    category=cs.CL year=2021
+  score=0.3333 | Utilization of Deep Reinforcement Learning for saccadic-based object visual search
+    category=cs.CV year=2016
+  score=0.2500 | Z-BERT-A: a zero-shot Pipeline for Unknown Intent detection
+    category=cs.CL year=2022
+=== Запит: Yann LeCun convolutional networks ===
+BM25
+  score=12.8452 | Computational optimization of convolutional neural networks using separated filters architecture
+    category=cs.CV year=2020
+  score=12.5098 | Spatial Bias for Attention-free Non-local Neural Networks
+    category=cs.CV year=2023
+  score=12.0612 | Dual Convexified Convolutional Neural Networks
+    category=cs.LG year=2022
+  score=11.6248 | Convolutional Neural Networks Applied to House Numbers Digit Classification
+    category=cs.CV year=2012
+  score=11.0400 | Comb Convolution for Efficient Convolutional Architecture
+    category=cs.CV year=2019
+Векторний пошук
+  score=0.8934 | Convolutional Neural Networks Applied to House Numbers Digit Classification
+    category=cs.CV year=2012
+  score=0.8766 | Computational optimization of convolutional neural networks using separated filters architecture
+    category=cs.CV year=2020
+  score=0.8725 | ConFuse: Convolutional Transform Learning Fusion Framework For Multi-Channel Data Analysis
+    category=cs.LG year=2020
+  score=0.8716 | CITlab ARGUS for historical handwritten documents
+    category=cs.CV year=2014
+  score=0.8693 | Proceedings of ICML 2021 Workshop on Theoretic Foundation, Criticism, and Application Trend of Explainable AI
+    category=cs.LG year=2021
+Гібридний RRF (k=1)
+  score=0.8333 | Computational optimization of convolutional neural networks using separated filters architecture
+    category=cs.CV year=2020
+  score=0.7000 | Convolutional Neural Networks Applied to House Numbers Digit Classification
+    category=cs.CV year=2012
+  score=0.3929 | ConFuse: Convolutional Transform Learning Fusion Framework For Multi-Channel Data Analysis
+    category=cs.LG year=2020
+  score=0.3333 | Spatial Bias for Attention-free Non-local Neural Networks
+    category=cs.CV year=2023
+  score=0.2500 | Dual Convexified Convolutional Neural Networks
+    category=cs.LG year=2022
+=== Запит: making computers understand human emotions from text ===
+BM25
+  score=20.0519 | DepressionEmo: A novel dataset for multilabel classification of depression emotions
+    category=cs.CL year=2024
+  score=18.8811 | Deep learning for affective computing: text-based emotion recognition in decision support
+    category=cs.CL year=2018
+  score=14.2752 | Emoji-based Fine-grained Attention Network for Sentiment Analysis in the Microblog Comments
+    category=cs.CL year=2022
+  score=13.7075 | Embedded Emotions -- A Data Driven Approach to Learn Transferable Feature Representations from Raw Speech Input for Emotion Recognition
+    category=eess.AS year=2020
+  score=13.1753 | MolCA: Molecular Graph-Language Modeling with Cross-Modal Projector and Uni-Modal Adapter
+    category=cs.CL year=2023
+Векторний пошук
+  score=0.8734 | Arthur: a new ECA that uses Memory to improve Communication
+    category=cs.HC year=2021
+  score=0.8634 | Deep learning for affective computing: text-based emotion recognition in decision support
+    category=cs.CL year=2018
+  score=0.8625 | UniMEEC: Towards Unified Multimodal Emotion Recognition and Emotion Cause
+    category=cs.CL year=2024
+  score=0.8622 | Continuous Emotion Recognition via Deep Convolutional Autoencoder and Support Vector Regressor
+    category=cs.CV year=2020
+  score=0.8591 | DepressionEmo: A novel dataset for multilabel classification of depression emotions
+    category=cs.CL year=2024
+Гібридний RRF (k=1)
+  score=0.6667 | DepressionEmo: A novel dataset for multilabel classification of depression emotions
+    category=cs.CL year=2024
+  score=0.6667 | Deep learning for affective computing: text-based emotion recognition in decision support
+    category=cs.CL year=2018
+  score=0.5000 | Arthur: a new ECA that uses Memory to improve Communication
+    category=cs.HC year=2021
+  score=0.2909 | Continuous Emotion Recognition via Deep Convolutional Autoencoder and Support Vector Regressor
+    category=cs.CV year=2020
+  score=0.2500 | Emoji-based Fine-grained Attention Network for Sentiment Analysis in the Microblog Comments
     category=cs.CL year=2022
 ```

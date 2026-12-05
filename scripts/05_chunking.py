@@ -35,9 +35,9 @@ TOP_K = 5
 CLOUD = "aws"
 REGION = "us-east-1"
 TEST_QUERIES = [
-    "transformer attention mechanism",
-    "reinforcement learning policy gradient",
-    "graph neural networks",
+    "gamma-ray burst afterglow emission",
+    "Mars rotation and orientation angles",
+    "protoplanetary disk gravitational instabilities",
 ]
 
 

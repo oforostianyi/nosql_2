@@ -62,8 +62,11 @@ def semantic_search(index, model, query: str, top_k: int = TOP_K, filter: dict |
 
 
 def compare_local_metrics(df: pd.DataFrame, embeddings: np.ndarray, query_vec: np.ndarray, top_k: int = TOP_K) -> None:
-    # Ембеддинги нормалізовані, тому cosine і dot product збігаються.
-    cosine = embeddings @ query_vec
+    # Косинусна схожість: скалярний добуток, поділений на довжини векторів.
+    emb_norms = np.linalg.norm(embeddings, axis=1)
+    query_norm = np.linalg.norm(query_vec)
+    cosine = (embeddings @ query_vec) / (emb_norms * query_norm)
+    # Скалярний добуток без нормування.
     dot = embeddings @ query_vec
     l2 = np.linalg.norm(embeddings - query_vec, axis=1)
 
@@ -107,7 +110,8 @@ def main() -> None:
     print_matches(matches, df, f"Семантичний пошук: {args.query}")
 
     current_year = datetime.now().year
-    filter_a = {"year": {"$gte": current_year - 5}, "category": {"$eq": "cs.LG"}}
+    # Останні 5 років включно з поточним: 2022–2026 для 2026 року.
+    filter_a = {"year": {"$gte": current_year - 4}, "category": {"$eq": "cs.LG"}}
     filter_b = {"year": {"$lt": 2015}}
 
     matches_a = semantic_search(index, model, FILTER_QUERY, top_k=args.top_k, filter=filter_a)
