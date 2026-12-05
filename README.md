@@ -40,6 +40,8 @@ pip install -r requirements.txt
 
 ### 3. Датасет
 
+Для Kaggle потрібен файл `~/.kaggle/kaggle.json` (Account → Create New API Token).
+
 ```bash
 kaggle datasets download -d Cornell-University/arxiv
 unzip arxiv.zip
