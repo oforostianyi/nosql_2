@@ -1,0 +1,22 @@
+# Секрети
+.env
+*.env
+
+# Дані та ембеддинги
+data/*
+!data/.gitkeep
+embeddings/*
+!embeddings/.gitkeep
+
+# Kaggle
+arxiv.zip
+arxiv-metadata-oai-snapshot.json
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Системне
+.DS_Store
